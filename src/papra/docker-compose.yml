@@ -1,0 +1,182 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Papra document archiving,
+    # packaged unmodified from the
+    # official corentinth/papra
+    # Docker Hub image (the upstream
+    # author's account; the same
+    # image is published on GHCR as
+    # ghcr.io/papra-hq/papra), pinned
+    # to the 26.7.1-rootless tag for
+    # amd64 and arm64 (verified from
+    # the Docker Hub API), not
+    # latest. Papra is AGPL-3.0
+    # licensed (see
+    # upstream-LICENSE.txt) and the
+    # Papra name is a trademark of
+    # its owner (see the .lang,
+    # disclosed in all 26
+    # languages). One container, one
+    # published port, no external
+    # database: the built-in SQLite
+    # database and the document
+    # files live in the app data
+    # folder below, and OCR text
+    # extraction runs locally inside
+    # the container.
+    image: corentinth/papra:26.7.1-rootless
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # WebUI and API (port 1221 inside
+    # the container) at <NAS>:18545.
+    # No fixed default credentials
+    # are shipped: create your own
+    # account on first visit (the
+    # first registered user becomes
+    # the administrator) and keep
+    # registration in mind, it stays
+    # enabled for anyone who can
+    # reach this port. The auth
+    # secret is generated randomly
+    # on first start by the wrapper
+    # below into data/config/auth-
+    # secret.txt in the app data
+    # folder (mode 600), replacing
+    # any upstream example secret.
+    # Traffic is plain unencrypted
+    # HTTP; trusted LAN only, never
+    # expose it to the internet.
+    ports:
+      - "18545:1221"
+    # App data folder: app-data holds
+    # the SQLite database
+    # (app-data/db/db.sqlite), the
+    # stored documents
+    # (app-data/documents) and any
+    # papra.config file, and config
+    # holds the generated auth
+    # secret. Back the whole folder
+    # up; deleting it deletes the
+    # accounts, documents and
+    # secret in it.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data/app-data:/app/app-data
+      - /Volume1/DockerAppData/__APP_ID__/data/config:/data/config
+    # Configuration by environment
+    # only; no credentials are set
+    # here (the wrapper generates
+    # the auth secret).
+    # APP_BASE_URL names this
+    # package's published port and
+    # TRUSTED_ORIGINS accepts the
+    # NAS address you browse to on
+    # that port, because the NAS
+    # address is not known when the
+    # package is built; keep the LAN
+    # trusted. Registration is
+    # enabled so the first account
+    # can be created. Intake emails
+    # and folder ingestion are
+    # disabled, outgoing mail uses
+    # the logger driver with dry-run
+    # (nothing is sent), document
+    # storage is the local
+    # filesystem and Better Auth
+    # telemetry is off.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - no_proxy=127.0.0.1,localhost
+      - APP_BASE_URL=http://localhost:18545
+      - TRUSTED_ORIGINS=http://*:18545
+      - AUTH_IS_REGISTRATION_ENABLED=true
+      - INTAKE_EMAILS_IS_ENABLED=false
+      - INGESTION_FOLDER_IS_ENABLED=false
+      - EMAILS_DRIVER=logger
+      - EMAILS_DRY_RUN=true
+      - DOCUMENT_STORAGE_DRIVER=filesystem
+      - BETTER_AUTH_TELEMETRY=0
+    # user: "999:999" is the official
+    # rootless image's own
+    # unprivileged nonroot user,
+    # stated explicitly: the server
+    # never runs as root. No
+    # privileged mode, host
+    # networking or device access is
+    # needed.
+    user: "999:999"
+    # Third-party connection
+    # disclosure: this package makes
+    # no third-party API calls and
+    # sends no data off the NAS.
+    # Intake emails (OwlRelay),
+    # folder ingestion, SMTP/Resend
+    # mail sending, S3/Azure
+    # document storage and OAuth
+    # providers are all disabled or
+    # unset in this package and only
+    # contact outside services if
+    # you configure them yourself
+    # in a papra.config file in the
+    # app data folder. OCR runs
+    # locally. No analytics or
+    # telemetry. Privacy: your
+    # documents, account data and
+    # the generated auth secret live
+    # in the app data folder on this
+    # NAS; anyone who can read that
+    # folder can read them, so keep
+    # the LAN trusted and back the
+    # folder up. This is disclosed
+    # in the .lang in all 26
+    # languages.
+    # Entrypoint wrapper: on first
+    # start it generates a random
+    # auth secret, stores it in
+    # /data/config/auth-secret.txt
+    # (mode 600), exports it as
+    # AUTH_SECRET (replacing any
+    # upstream example secret) and
+    # execs the official image
+    # entrypoint and command. Later
+    # starts reuse the file;
+    # deleting it rotates the secret
+    # on the next start (existing
+    # sessions end) rather than ever
+    # serving with a known secret.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /app/app-data/db /app/app-data/documents /data/config
+        secret=/data/config/auth-secret.txt
+        if [ ! -s "$secret" ]; then
+          umask 077
+          value=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          if [ -z "$value" ]; then
+            echo "auth secret generation failed; refusing to start" >&2
+            exit 1
+          fi
+          printf '%s' "$value" > "$secret"
+          chmod 600 "$secret"
+        fi
+        AUTH_SECRET=$(cat "$secret")
+        export AUTH_SECRET
+        exec docker-entrypoint.sh pnpm start:with-migrations
+    # Healthcheck: node fetch GETs the
+    # web root on port 1221.
+    # start_period covers first-start
+    # secret generation and database
+    # migrations.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:1221/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18545
+    protocol: http
